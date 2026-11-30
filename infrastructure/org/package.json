@@ -17,7 +17,7 @@
   },
   "devDependencies": {
     "aws-cdk-lib": "^2.173.2",
-    "cdk-nag": "^3.0.2",
+    "cdk-nag": "^3.1.0",
     "constructs": "^10.4.2"
   },
   "peerDependencies": {
