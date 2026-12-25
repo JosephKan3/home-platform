@@ -13,6 +13,22 @@ export const domains = {
   product: "newnotams.net",
   /** Private hosted zone — Tailscale-only, returns NXDOMAIN publicly. */
   internal: "internal.josephkan.ca",
+  /**
+   * Private hosted zone for `pilot-receipts-platform`'s gate server, the
+   * same NXDOMAIN-publicly pattern as `internal` — but a separate zone
+   * rather than a record under it, because it needs a real,
+   * publicly-trusted TLS certificate (Let's Encrypt via DNS-01 against
+   * `platform`'s public zone), which `*.internal.josephkan.ca` cannot get:
+   * no browser trusts a cert for a name whose zone never resolves
+   * publicly, and ACM/Let's Encrypt both validate ownership by checking
+   * the *public* DNS. This is a subdomain of the already-public `platform`
+   * zone (`josephkan.ca`), not the apex itself — Route53's VPC Resolver
+   * matches the most specific private zone, confirmed in AWS's own docs on
+   * overlapping-namespace private zones, so creating a private zone scoped
+   * to exactly this subdomain resolves it privately without needing to
+   * split-horizon the whole platform apex.
+   */
+  receipts: "receipts.josephkan.ca",
 } as const;
 
 /** Records that exist today at GoDaddy, replicated into Route53 before delegating. */

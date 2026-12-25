@@ -160,12 +160,28 @@ export interface DnsStackProps extends StackProps {
    * Split DNS requirement that comes with it.
    */
   readonly internalZoneVpcId?: string;
+
+  /**
+   * VPC ID to associate the `receipts.josephkan.ca` private hosted zone
+   * with. A separate flag from `internalZoneVpcId`, even though both read
+   * the same shared `NetworkStack` VPC ID today: `receipts` exists for one
+   * specific app (`pilot-receipts-platform`'s gate server) and should be
+   * creatable or removable independently of the general-purpose
+   * `internal` zone, not forced to track it.
+   *
+   * See `domains.receipts`'s own doc comment for why this is a *separate*
+   * zone from `internal.josephkan.ca` rather than a record under it — it
+   * needs a real, publicly-trusted TLS certificate, which a zone that
+   * never resolves publicly cannot get.
+   */
+  readonly receiptsZoneVpcId?: string;
 }
 
 export class DnsStack extends Stack {
   readonly platformZone: route53.PublicHostedZone;
   readonly productZone?: route53.PublicHostedZone;
   readonly internalZone?: route53.PrivateHostedZone;
+  readonly receiptsZone?: route53.PrivateHostedZone;
   readonly certificate: acm.Certificate;
   readonly productCertificate?: acm.ICertificate;
 
@@ -314,6 +330,35 @@ export class DnsStack extends Stack {
         comment: `${domains.internal} — Tailscale-only, NXDOMAIN publicly (ADR-0006).`,
       });
       this.publishZoneParameters("InternalZone", domains.internal, this.internalZone);
+    }
+
+    if (props.receiptsZoneVpcId) {
+      // A private hosted zone scoped to exactly this subdomain, not a
+      // record inside `internalZone` — see `domains.receipts`'s own doc
+      // comment for why: this name needs a real, publicly-trusted TLS
+      // certificate, which requires its *public* DNS to resolve the
+      // Let's Encrypt DNS-01 challenge (a TXT record under
+      // `_acme-challenge.receipts.josephkan.ca`, written directly into
+      // `platformZone` by Caddy on the gate server, using an IAM policy
+      // granted from `pilot-receipts-platform`'s own stack — see that
+      // repo for why the grant lives there, not here: this stack does
+      // not own that role, same ADR-0004 cross-repo discipline as every
+      // other seam in this project).
+      //
+      // `platformZone` itself gets no A/AAAA record for `receipts` at
+      // all — the public internet still gets NXDOMAIN for the app
+      // itself, same as `internal.josephkan.ca`'s own pattern, even
+      // though the certificate's challenge record briefly exists
+      // publicly during each renewal.
+      this.receiptsZone = new route53.PrivateHostedZone(this, "ReceiptsZone", {
+        zoneName: domains.receipts,
+        vpc: ec2.Vpc.fromVpcAttributes(this, "ReceiptsZoneVpc", {
+          vpcId: props.receiptsZoneVpcId,
+          availabilityZones: [`${this.region}a`],
+        }),
+        comment: `${domains.receipts} — Tailscale-only app, NXDOMAIN publicly (real cert via DNS-01).`,
+      });
+      this.publishZoneParameters("ReceiptsZone", domains.receipts, this.receiptsZone);
     }
 
     applyPlatformTags(this, {

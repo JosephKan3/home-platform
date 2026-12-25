@@ -347,6 +347,41 @@ describe("optional zones", () => {
       VPCs: [{ VPCId: "vpc-0123456789abcdef0", VPCRegion: CLOUDFRONT_CERT_REGION }],
     });
   });
+
+  test("the private receipts zone is off by default, needs its own VPC flag, and is a separate zone from internal", () => {
+    const off = synth();
+    expect(Object.keys(off.findResources("AWS::Route53::HostedZone"))).toHaveLength(1);
+
+    // internalZoneVpcId alone must not also create the receipts zone --
+    // each app's private zone is independently toggleable (this prop's
+    // own doc comment: "should be creatable or removable independently
+    // of the general-purpose internal zone").
+    const onlyInternal = synth({ internalZoneVpcId: "vpc-0123456789abcdef0" });
+    expect(
+      Object.keys(onlyInternal.findResources("AWS::Route53::HostedZone")).length,
+    ).toBe(2);
+    expect(JSON.stringify(onlyInternal.toJSON())).not.toContain(domains.receipts);
+
+    const on = synth({ receiptsZoneVpcId: "vpc-0123456789abcdef0" });
+    on.hasResourceProperties("AWS::Route53::HostedZone", {
+      Name: `${domains.receipts}.`,
+      VPCs: [{ VPCId: "vpc-0123456789abcdef0", VPCRegion: CLOUDFRONT_CERT_REGION }],
+    });
+    // A distinct zone, not a record inside platformZone or internalZone --
+    // domains.receipts's own doc comment on why (it needs a real public
+    // cert via DNS-01, which a zone that never resolves publicly cannot
+    // get).
+    expect(Object.keys(on.findResources("AWS::Route53::HostedZone")).length).toBe(2);
+  });
+
+  test("the public platform zone gets no record for receipts -- NXDOMAIN publicly, same as internal.josephkan.ca's own pattern", () => {
+    const on = synth({ receiptsZoneVpcId: "vpc-0123456789abcdef0" });
+    const recordSets = on.findResources("AWS::Route53::RecordSet");
+    for (const recordSet of Object.values(recordSets)) {
+      const name = (recordSet as { Properties: { Name: string } }).Properties.Name;
+      expect(name).not.toContain("receipts");
+    }
+  });
 });
 
 describe("tagging", () => {

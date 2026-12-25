@@ -55,6 +55,7 @@ new DnsStack(app, "DnsStack", {
   productCloudFrontDomainName: app.node.tryGetContext("productCloudFrontDomainName"),
   existingProductCertificateArn: app.node.tryGetContext("existingProductCertificateArn"),
   internalZoneVpcId: app.node.tryGetContext("internalZoneVpcId"),
+  receiptsZoneVpcId: app.node.tryGetContext("receiptsZoneVpcId"),
 });
 
 Aspects.of(app).add(new NoManagedEgressAspect());
