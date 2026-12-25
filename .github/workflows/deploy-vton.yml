@@ -1,0 +1,90 @@
+name: Deploy VTON
+
+# Manual only: a merge to main never deploys VTON. Uses the same `prod`
+# environment as deploy.yml, for its required reviewer and because the
+# gha-deploy-prod role only trusts that environment.
+#
+# Before the first run, set in the `prod` environment:
+#   vars.VTON_REPOSITORY      the app's repository, as owner/name
+#   secrets.VTON_DEPLOY_KEY   a read-only deploy key for it
+# and follow "First deploy" in applications/vton/README.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  MGMT_ACCOUNT_ID: ${{ vars.MGMT_ACCOUNT_ID }}
+  PLATFORM_ACCOUNT_ID: ${{ vars.PLATFORM_ACCOUNT_ID }}
+
+# Separate from deploy.yml, whose runs can wait days for approval. The two
+# deploy different stacks.
+concurrency:
+  group: deploy-vton
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: prod
+    environment: prod
+    # The image is ARM64 and is built here, so this avoids slow emulation.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same guard as deploy.yml: a run that sat queued must not deploy old code.
+      - name: Refuse a checkout that is no longer main
+        run: |
+          CURRENT=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$CURRENT" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::main has moved since this run was started. Start a new run from main."
+            exit 1
+          fi
+
+      - name: Check out the app
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.VTON_REPOSITORY }}
+          ssh-key: ${{ secrets.VTON_DEPLOY_KEY }}
+          path: vton-app
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: pnpm run build
+      - name: Test
+        run: pnpm --filter @platform/vton run test
+
+      # Built and started before AWS is touched, so a broken image stops here.
+      - name: Build the image and check that it starts
+        run: |
+          docker build --tag vton-check vton-app
+          docker run --detach --name vton-check --publish 8080:8080 vton-check
+          for _ in $(seq 60); do
+            if curl --fail --silent --show-error http://localhost:8080/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs vton-check
+          exit 1
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_PROD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-deploy-vton-${{ github.run_id }}
+      - name: Deploy VtonStack
+        run: >-
+          pnpm --filter @platform/vton exec cdk deploy VtonStack
+          --require-approval never
+          -c vtonSourcePath=${{ github.workspace }}/vton-app
