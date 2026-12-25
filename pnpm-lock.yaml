@@ -86,11 +86,11 @@ importers:
         version: link:../../packages/constructs
     devDependencies:
       aws-cdk-lib:
-        specifier: ^2.173.2
-        version: 2.263.0(constructs@10.8.1)
+        specifier: ^2.274.0
+        version: 2.274.0(constructs@10.8.1)
       cdk-nag:
         specifier: ^3.0.2
-        version: 3.0.2(aws-cdk-lib@2.263.0(constructs@10.8.1))(constructs@10.8.1)
+        version: 3.0.2(aws-cdk-lib@2.274.0(constructs@10.8.1))(constructs@10.8.1)
       constructs:
         specifier: ^10.4.2
         version: 10.8.1
