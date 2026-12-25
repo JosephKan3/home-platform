@@ -21,9 +21,10 @@ env:
   MGMT_ACCOUNT_ID: ${{ vars.MGMT_ACCOUNT_ID }}
   PLATFORM_ACCOUNT_ID: ${{ vars.PLATFORM_ACCOUNT_ID }}
 
-# Shared with deploy.yml, so two deploys never run at once.
+# Separate from deploy.yml, whose runs can wait days for approval. The two
+# deploy different stacks.
 concurrency:
-  group: deploy-main
+  group: deploy-vton
   cancel-in-progress: false
 
 jobs:
