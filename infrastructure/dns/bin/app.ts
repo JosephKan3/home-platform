@@ -56,6 +56,7 @@ new DnsStack(app, "DnsStack", {
   existingProductCertificateArn: app.node.tryGetContext("existingProductCertificateArn"),
   internalZoneVpcId: app.node.tryGetContext("internalZoneVpcId"),
   receiptsZoneVpcId: app.node.tryGetContext("receiptsZoneVpcId"),
+  pilotQuizZoneVpcId: app.node.tryGetContext("pilotQuizZoneVpcId"),
 });
 
 Aspects.of(app).add(new NoManagedEgressAspect());

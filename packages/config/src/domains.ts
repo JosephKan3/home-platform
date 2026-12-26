@@ -29,6 +29,14 @@ export const domains = {
    * split-horizon the whole platform apex.
    */
   receipts: "receipts.josephkan.ca",
+  /**
+   * Private hosted zone for `pilot-quiz-platform`'s own vhost on the
+   * shared gate server. Same reasoning as `receipts` exactly — a separate
+   * zone, not a record under `internal`, because it needs its own real
+   * publicly-trusted TLS certificate via DNS-01 against `platform`'s
+   * public zone.
+   */
+  pilotQuiz: "pilot-quiz.josephkan.ca",
 } as const;
 
 /** Records that exist today at GoDaddy, replicated into Route53 before delegating. */

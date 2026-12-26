@@ -382,6 +382,30 @@ describe("optional zones", () => {
       expect(name).not.toContain("receipts");
     }
   });
+
+  test("the private pilotQuiz zone is off by default, needs its own VPC flag, and is a separate zone from receipts/internal (a different app/repo, same reasoning as receiptsZoneVpcId's own doc comment)", () => {
+    const off = synth();
+    expect(Object.keys(off.findResources("AWS::Route53::HostedZone"))).toHaveLength(1);
+
+    const onlyReceipts = synth({ receiptsZoneVpcId: "vpc-0123456789abcdef0" });
+    expect(JSON.stringify(onlyReceipts.toJSON())).not.toContain(domains.pilotQuiz);
+
+    const on = synth({ pilotQuizZoneVpcId: "vpc-0123456789abcdef0" });
+    on.hasResourceProperties("AWS::Route53::HostedZone", {
+      Name: `${domains.pilotQuiz}.`,
+      VPCs: [{ VPCId: "vpc-0123456789abcdef0", VPCRegion: CLOUDFRONT_CERT_REGION }],
+    });
+    expect(Object.keys(on.findResources("AWS::Route53::HostedZone")).length).toBe(2);
+  });
+
+  test("the public platform zone gets no record for pilotQuiz -- NXDOMAIN publicly", () => {
+    const on = synth({ pilotQuizZoneVpcId: "vpc-0123456789abcdef0" });
+    const recordSets = on.findResources("AWS::Route53::RecordSet");
+    for (const recordSet of Object.values(recordSets)) {
+      const name = (recordSet as { Properties: { Name: string } }).Properties.Name;
+      expect(name).not.toContain("pilot-quiz");
+    }
+  });
 });
 
 describe("tagging", () => {

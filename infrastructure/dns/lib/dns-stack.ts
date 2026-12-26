@@ -175,6 +175,14 @@ export interface DnsStackProps extends StackProps {
    * never resolves publicly cannot get.
    */
   readonly receiptsZoneVpcId?: string;
+
+  /**
+   * VPC ID to associate the `pilot-quiz.josephkan.ca` private hosted zone
+   * with. A separate flag from `receiptsZoneVpcId`, same reasoning as that
+   * prop's own doc comment: `pilot-quiz-platform` is a different app/repo
+   * and should be creatable or removable independently.
+   */
+  readonly pilotQuizZoneVpcId?: string;
 }
 
 export class DnsStack extends Stack {
@@ -182,6 +190,7 @@ export class DnsStack extends Stack {
   readonly productZone?: route53.PublicHostedZone;
   readonly internalZone?: route53.PrivateHostedZone;
   readonly receiptsZone?: route53.PrivateHostedZone;
+  readonly pilotQuizZone?: route53.PrivateHostedZone;
   readonly certificate: acm.Certificate;
   readonly productCertificate?: acm.ICertificate;
 
@@ -359,6 +368,20 @@ export class DnsStack extends Stack {
         comment: `${domains.receipts} — Tailscale-only app, NXDOMAIN publicly (real cert via DNS-01).`,
       });
       this.publishZoneParameters("ReceiptsZone", domains.receipts, this.receiptsZone);
+    }
+
+    if (props.pilotQuizZoneVpcId) {
+      // Same pattern as receiptsZone above, for a different app/repo
+      // (pilot-quiz-platform) — see domains.pilotQuiz's own doc comment.
+      this.pilotQuizZone = new route53.PrivateHostedZone(this, "PilotQuizZone", {
+        zoneName: domains.pilotQuiz,
+        vpc: ec2.Vpc.fromVpcAttributes(this, "PilotQuizZoneVpc", {
+          vpcId: props.pilotQuizZoneVpcId,
+          availabilityZones: [`${this.region}a`],
+        }),
+        comment: `${domains.pilotQuiz} — Tailscale-only app, NXDOMAIN publicly (real cert via DNS-01).`,
+      });
+      this.publishZoneParameters("PilotQuizZone", domains.pilotQuiz, this.pilotQuizZone);
     }
 
     applyPlatformTags(this, {

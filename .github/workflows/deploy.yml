@@ -345,6 +345,7 @@ jobs:
           -c existingProductCertificateArn=${{ vars.NEWNOTAMS_CERTIFICATE_ARN }}
           -c internalZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c receiptsZoneVpcId=${{ vars.NETWORK_VPC_ID }}
+          -c pilotQuizZoneVpcId=${{ vars.NETWORK_VPC_ID }}
 
       # Step 4. Needs the real Next.js static export. `-c sitePlaceholder=true`
       # is a synth-only flag: deploying with it would publish a placeholder page
@@ -459,6 +460,7 @@ jobs:
           -c existingProductCertificateArn=${{ vars.NEWNOTAMS_CERTIFICATE_ARN }}
           -c internalZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c receiptsZoneVpcId=${{ vars.NETWORK_VPC_ID }}
+          -c pilotQuizZoneVpcId=${{ vars.NETWORK_VPC_ID }}
 
       - name: Cut the apex over to CloudFront
         run: >-
@@ -472,6 +474,7 @@ jobs:
           -c existingProductCertificateArn=${{ vars.NEWNOTAMS_CERTIFICATE_ARN }}
           -c internalZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c receiptsZoneVpcId=${{ vars.NETWORK_VPC_ID }}
+          -c pilotQuizZoneVpcId=${{ vars.NETWORK_VPC_ID }}
 
       - name: Verify
         run: |
