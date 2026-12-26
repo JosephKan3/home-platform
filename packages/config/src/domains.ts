@@ -37,6 +37,15 @@ export const domains = {
    * public zone.
    */
   pilotQuiz: "pilot-quiz.josephkan.ca",
+  /**
+   * Private hosted zone for `applications/vton`'s own vhost on the same
+   * shared gate server (reached today only via the private gateway's own
+   * Tailscale port, 8443, through its `*.ts.net` name). Same reasoning as
+   * `receipts`/`pilotQuiz` exactly — a separate zone, not a record under
+   * `internal`, because it needs its own real publicly-trusted TLS
+   * certificate via DNS-01 against `platform`'s public zone.
+   */
+  vton: "vton.josephkan.ca",
 } as const;
 
 /** Records that exist today at GoDaddy, replicated into Route53 before delegating. */

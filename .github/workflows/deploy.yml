@@ -335,6 +335,8 @@ jobs:
       # immediately after a green `prod` run that should have left 4. Every
       # new private zone this stack ever gains needs its flag added here
       # in the same commit that adds the zone itself, not as a follow-up.
+      # vtonZoneVpcId (vton.josephkan.ca) was added correctly in the same
+      # commit that introduced the zone, for exactly this reason.
       - name: Deploy DnsStack
         run: >-
           pnpm --filter @platform/infra-dns exec cdk deploy DnsStack
@@ -346,6 +348,7 @@ jobs:
           -c internalZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c receiptsZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c pilotQuizZoneVpcId=${{ vars.NETWORK_VPC_ID }}
+          -c vtonZoneVpcId=${{ vars.NETWORK_VPC_ID }}
 
       # Step 4. Needs the real Next.js static export. `-c sitePlaceholder=true`
       # is a synth-only flag: deploying with it would publish a placeholder page
@@ -461,6 +464,7 @@ jobs:
           -c internalZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c receiptsZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c pilotQuizZoneVpcId=${{ vars.NETWORK_VPC_ID }}
+          -c vtonZoneVpcId=${{ vars.NETWORK_VPC_ID }}
 
       - name: Cut the apex over to CloudFront
         run: >-
@@ -475,6 +479,7 @@ jobs:
           -c internalZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c receiptsZoneVpcId=${{ vars.NETWORK_VPC_ID }}
           -c pilotQuizZoneVpcId=${{ vars.NETWORK_VPC_ID }}
+          -c vtonZoneVpcId=${{ vars.NETWORK_VPC_ID }}
 
       - name: Verify
         run: |

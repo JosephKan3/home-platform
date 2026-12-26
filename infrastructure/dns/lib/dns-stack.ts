@@ -183,6 +183,14 @@ export interface DnsStackProps extends StackProps {
    * and should be creatable or removable independently.
    */
   readonly pilotQuizZoneVpcId?: string;
+
+  /**
+   * VPC ID to associate the `vton.josephkan.ca` private hosted zone with.
+   * A separate flag from the others above, same reasoning: `applications/
+   * vton` is a different app and should be creatable or removable
+   * independently.
+   */
+  readonly vtonZoneVpcId?: string;
 }
 
 export class DnsStack extends Stack {
@@ -191,6 +199,7 @@ export class DnsStack extends Stack {
   readonly internalZone?: route53.PrivateHostedZone;
   readonly receiptsZone?: route53.PrivateHostedZone;
   readonly pilotQuizZone?: route53.PrivateHostedZone;
+  readonly vtonZone?: route53.PrivateHostedZone;
   readonly certificate: acm.Certificate;
   readonly productCertificate?: acm.ICertificate;
 
@@ -382,6 +391,20 @@ export class DnsStack extends Stack {
         comment: `${domains.pilotQuiz} — Tailscale-only app, NXDOMAIN publicly (real cert via DNS-01).`,
       });
       this.publishZoneParameters("PilotQuizZone", domains.pilotQuiz, this.pilotQuizZone);
+    }
+
+    if (props.vtonZoneVpcId) {
+      // Same pattern as receiptsZone/pilotQuizZone above, for
+      // applications/vton — see domains.vton's own doc comment.
+      this.vtonZone = new route53.PrivateHostedZone(this, "VtonZone", {
+        zoneName: domains.vton,
+        vpc: ec2.Vpc.fromVpcAttributes(this, "VtonZoneVpc", {
+          vpcId: props.vtonZoneVpcId,
+          availabilityZones: [`${this.region}a`],
+        }),
+        comment: `${domains.vton} — Tailscale-only app, NXDOMAIN publicly (real cert via DNS-01).`,
+      });
+      this.publishZoneParameters("VtonZone", domains.vton, this.vtonZone);
     }
 
     applyPlatformTags(this, {

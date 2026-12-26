@@ -17,16 +17,17 @@
  * image cap and the kill switch below.
  */
 
-import { CfnOutput, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
+import { CfnOutput, CfnParameter, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import { Platform } from "aws-cdk-lib/aws-ecr-assets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
+import * as route53 from "aws-cdk-lib/aws-route53";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as ssm from "aws-cdk-lib/aws-ssm";
-import { DEFAULT_OWNER, applyPlatformTags, profileFor } from "@josephkan3/config";
-import { flattenForNagId, suppressNagRules } from "@josephkan3/constructs";
+import { DEFAULT_OWNER, applyPlatformTags, domains, profileFor, ssmPaths } from "@josephkan3/config";
+import { flattenForNagId, suppressNagRules, suppressNagRulesAtPath } from "@josephkan3/constructs";
 import * as path from "node:path";
 import type { Env, EnvProfile } from "@josephkan3/config";
 import type { StackProps } from "aws-cdk-lib";
@@ -90,6 +91,7 @@ export class VtonStack extends Stack {
 
     this.fn = this.createFunction(profile, props.sourcePath);
     this.exposeToGateway();
+    this.addCaddyVhost();
 
     applyPlatformTags(this, { app: APP_NAME, env: profile.env, owner: DEFAULT_OWNER });
 
@@ -226,6 +228,208 @@ export class VtonStack extends Stack {
       parameterName: gatewayParameterNames.functionUrl,
       stringValue: url.url,
       description: "Where the private gateway sends VTON requests.",
+    });
+  }
+
+  /**
+   * This app's own real, publicly-trusted HTTPS: `vton.josephkan.ca`, via
+   * the same Caddy-on-the-gate-server pattern `pilot-receipts-platform`'s
+   * `PilotReceiptsStack.addCaddyVhost` and `pilot-quiz-platform`'s
+   * `PilotQuizStack` equivalent already use — `CaddyStack` (that other
+   * repo) only installs Caddy itself, and each app's own stack owns its
+   * own `sites-enabled/` vhost plus its own DNS-01 IAM grant, scoped to
+   * its own domain's `_acme-challenge` TXT record only.
+   *
+   * The reverse_proxy target is `localhost:18443` — NOT a new route: it is
+   * the exact same local port `PrivateGatewayStack`'s own proxy process
+   * already listens on for the `tailscale serve --https=8443` path (see
+   * that stack's `GATEWAY_ROUTES`/`LOCAL_PORT_OFFSET`: 8443 + 10_000). That
+   * proxy already does the hard part — reading the real function URL from
+   * SSM at request time and signing with the gate server's own role — so
+   * this vhost only adds a second, real-domain front door onto the
+   * identical already-signing listener, not a second signing path.
+   *
+   * This stack never references the gate server instance (see this file's
+   * own header on why: `PilotReceiptsStack` can replace it on any AMI
+   * update), so both the gate server's role name and its private IP are
+   * deploy-time parameters, not references — same pattern `PilotQuizStack`
+   * already established for the identical problem in a different repo.
+   */
+  private addCaddyVhost(): void {
+    const roleName = new CfnParameter(this, "GateServerRoleName", {
+      type: "String",
+      minLength: 1,
+      description: "Physical name of pilot-receipts-platform's PilotReceiptsStack GateServerRole.",
+    });
+    // "VtonGateServerRole", not "GateServerRole" -- a real deploy collision
+    // found live on CaddyStack (a different repo) with the exact same bug
+    // shape: CDK's default name for the inline policy a grant creates on
+    // an imported role is unique only within a stack's own relative
+    // construct-path hash, not across stacks, so this construct id would
+    // otherwise collide with pilot-quiz-platform's own identical
+    // "GateServerRole" import of the same real role. Confirmed directly
+    // against the real role before deploying this: `aws iam
+    // list-role-policies` already shows both `CaddyGateServerRolePolicy*`
+    // (after that fix) and `GateServerRolePolicy*` (pilot-quiz-platform's,
+    // unrenamed since it is the first of this shape and owns that name) --
+    // this stack needs its own distinct name, not a third collision on
+    // the unrenamed one.
+    const role = iam.Role.fromRoleName(this, "VtonGateServerRole", roleName.valueAsString);
+
+    const platformZoneId = new CfnParameter(this, "PlatformZoneId", {
+      type: "String",
+      minLength: 1,
+      description: `Route53 hosted zone ID for ${domains.platform} (home-platform's own DnsStack). ` +
+        "Needed for the Caddy vhost's DNS-01 challenge TXT record.",
+    }).valueAsString;
+
+    // Same deploy-time-parameter reasoning as GateServerRoleName above:
+    // this repo never references the gate server instance itself, so it
+    // has no CloudFormation attribute to read the instance's private IP
+    // from -- it is passed in instead, the same value
+    // pilot-receipts-platform's own PilotReceiptsStack.GateServerPrivateIp
+    // CfnOutput already exposes (and the exact pattern PilotQuizStack's
+    // identical parameter already established for the identical problem).
+    const gateServerPrivateIp = new CfnParameter(this, "GateServerPrivateIp", {
+      type: "String",
+      minLength: 1,
+      description: "Private IP of pilot-receipts-platform's PilotReceiptsStack GateServer " +
+        "(its own GateServerPrivateIp output). Used for this app's own A record.",
+    }).valueAsString;
+
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ["route53:ListHostedZonesByName", "route53:ListHostedZones"],
+        resources: ["*"],
+      }),
+    );
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ["route53:ListResourceRecordSets"],
+        resources: [`arn:${this.partition}:route53:::hostedzone/${platformZoneId}`],
+      }),
+    );
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ["route53:GetChange"],
+        resources: [`arn:${this.partition}:route53:::change/*`],
+      }),
+    );
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ["route53:ChangeResourceRecordSets"],
+        resources: [`arn:${this.partition}:route53:::hostedzone/${platformZoneId}`],
+        conditions: {
+          "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["TXT"] },
+          "ForAllValues:StringLike": {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames": [`_acme-challenge.${domains.vton}`],
+          },
+        },
+      }),
+    );
+
+    // AwsSolutions-IAM5: an *imported* role's grants have no CfnPolicy
+    // reference to attach a suppression to directly -- same
+    // "no reference to reach for" case `pilot-quiz-platform`'s identical
+    // suppression documents, confirmed again here by the synth error's own
+    // construct path. The route53:* findings are caddy-dns/route53's own
+    // documented minimal policy (ADR-0007): `Resource: "*"` on the two
+    // List actions because neither has resource-level permissions in
+    // AWS's own IAM reference for Route53; `change/*` on GetChange because
+    // a change ID is generated at request time and cannot be known in
+    // advance. The actual record mutation is scoped to one hosted zone and
+    // one record name by the ChangeResourceRecordSets statement above.
+    suppressNagRulesAtPath(this, `${this.node.path}/VtonGateServerRole/Policy/Resource`, [
+      {
+        id: "AwsSolutions-IAM5[Resource::*]",
+        reason:
+          "caddy-dns/route53's own documented policy (ADR-0007): ListHostedZonesByName/" +
+          "ListHostedZones have no resource-level permissions in AWS's own IAM reference for " +
+          "Route53 -- '*' is the only valid value, not a broadening choice.",
+      },
+      {
+        id: "AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:route53:::change/*]",
+        reason:
+          "caddy-dns/route53's own documented policy (ADR-0007): a change ID is generated by " +
+          "ChangeResourceRecordSets at request time and cannot be known in advance to scope " +
+          "GetChange to a specific one. The actual record mutation is scoped to one hosted " +
+          "zone and one record name by the ChangeResourceRecordSets statement above.",
+      },
+    ]);
+
+    const installVhost = new ssm.CfnAssociation(this, "InstallCaddyVhost", {
+      name: "AWS-RunShellScript",
+      associationName: "vton-caddy-vhost",
+      targets: [{ key: "tag:Name", values: ["PilotReceiptsStack/GateServer"] }],
+      parameters: {
+        commands: [
+          "set -eu",
+          "mkdir -p /etc/caddy/sites-enabled",
+          // Same reasoning as PilotReceiptsStack.addCaddyVhost's and
+          // PilotQuizStack's identical line: binds the real VPC interface,
+          // not 0.0.0.0, because tailscaled already listens on :443 on the
+          // tailscale0 interface for tailscale serve's own *.ts.net HTTPS.
+          "ENS5_IP=$(ip -4 -o addr show ens5 | awk '{print $4}' | cut -d/ -f1)",
+          [
+            "cat <<EOF > /etc/caddy/sites-enabled/vton.caddy",
+            `${domains.vton} {`,
+            "\tbind $ENS5_IP",
+            "\ttls {",
+            "\t\tdns route53 {",
+            `\t\t\thosted_zone_id ${platformZoneId}`,
+            "\t\t}",
+            // Same reasoning as the other two apps' identical line:
+            // Caddy's own ACME propagation check must use a real public
+            // resolver, not this instance's Tailscale-aware default.
+            "\tresolvers 8.8.8.8 8.8.4.4",
+            "\t}",
+            // 18443, not 8443: the local port PrivateGatewayStack's own
+            // proxy listens on (httpsPort + LOCAL_PORT_OFFSET), which
+            // already reads the real function URL from SSM and signs each
+            // request with the gate server's role. This vhost is a second
+            // front door onto that same listener, not a second signer.
+            "\treverse_proxy localhost:18443",
+            "}",
+            "EOF",
+          ].join("\n"),
+          "systemctl reload caddy || systemctl restart caddy",
+          "sleep 5",
+          "systemctl is-active caddy",
+        ],
+        executionTimeout: ["300"],
+      },
+      // A broken vhost (bad hosted_zone_id, DNS-01 permission problem,
+      // etc.) fails this association's own deploy instead of silently
+      // leaving the previous certificate to expire unnoticed.
+      waitForSuccessTimeoutSeconds: 300,
+    });
+    installVhost.node.addDependency(role);
+
+    this.addDnsRecord(gateServerPrivateIp);
+  }
+
+  /**
+   * Apex A record for `vton.josephkan.ca`, in the private hosted zone this
+   * repo's own `infrastructure/dns`'s `DnsStack` already created for it --
+   * same pattern as `pilot-quiz-platform`'s `PilotQuizStack.addDnsRecord`
+   * for `pilot-quiz.josephkan.ca`. The zone is imported by ID (never
+   * `HostedZone.fromLookup`, which needs real AWS credentials at synth
+   * time and would break CI) via `ssmPaths.hostedZoneId`, the exact seam
+   * `DnsStack` publishes for this.
+   */
+  private addDnsRecord(gateServerPrivateIp: string): void {
+    const zoneId = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmPaths.hostedZoneId(domains.vton),
+    );
+    const zone = route53.PrivateHostedZone.fromHostedZoneAttributes(this, "VtonZone", {
+      hostedZoneId: zoneId,
+      zoneName: domains.vton,
+    });
+    new route53.ARecord(this, "VtonRecord", {
+      zone,
+      target: route53.RecordTarget.fromIpAddresses(gateServerPrivateIp),
+      ttl: Duration.minutes(5),
     });
   }
 }
