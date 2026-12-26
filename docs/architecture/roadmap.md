@@ -224,8 +224,40 @@ One clean billing cycle.
       Revisit only if a future need (not identity) requires a long-running process.
 - [ ] Grafana Cloud free tier as the OTel backend. Dashboards + SLO alerts.
 - [ ] Supply chain: SBOM generation, Renovate automerge for patches, cosign if containers exist.
-- [ ] cdk-nag blocking in CI with documented, justified suppressions.
-- [ ] CloudFormation drift detection on a schedule — the substitute for a GitOps reconcile loop.
+- [x] **cdk-nag blocking in CI with documented, justified suppressions.** Already in place,
+      not newly built: every `bin/app.ts` registers `Validations.of(app).addPlugins(new
+      AwsSolutionsChecks(app, { verbose: true }))`, and cdk-nag's `IPolicyValidationPlugin`
+      API makes an error-severity finding fail `cdk synth` itself (non-zero exit) — not a
+      separate lint step that can silently stay green. `ci.yml`'s "Synth + cdk-nag" steps run
+      with no `|| true`/`continue-on-error`, so this already gates every PR. Suppressions are
+      documented and enforced: ADR-0007 requires each one cite a real ADR or a dollar figure
+      (not "accepted risk"), stack-level suppressions are forbidden outright (enforced by
+      `infrastructure/org/test/cdk-nag.test.ts` asserting none exists), and every stack's own
+      `test/cdk-nag.test.ts` re-runs the same check with zero AWS credentials needed. Verified
+      this remains true today: `grep` across every `applications/*/bin/app.ts` and
+      `infrastructure/*/bin/app.ts` confirms all 6 register `AwsSolutionsChecks`.
+- [x] **CloudFormation drift detection on a schedule** — the substitute for a GitOps
+      reconcile loop. `.github/workflows/drift-detection.yml`: daily cron (08:00 UTC) plus
+      `workflow_dispatch`, reusing `gha-plan` (zero new IAM — `ReadOnlyAccess` already covers
+      `cloudformation:Detect*`/`Describe*`, confirmed directly against the live policy
+      document rather than assumed). Checks every stack `deploy.yml` actually manages
+      (`BootstrapStack`, `NewNotamsGitHubOidcStack`, `NetworkStack`, `DnsStack`,
+      `PersonalSiteStack`, `VtonStack`) — not `GovernanceStack` (management account, no OIDC
+      role there by design) and not the satellite repos' own stacks (each needs its own
+      equivalent using its own plan role; `gha-plan`'s trust policy is an exact `StringEquals`
+      on this repo's own sub claim). Files or updates one tracking issue (label `drift`) on
+      real drift, closes it automatically once every stack reports `IN_SYNC` again.
+
+      Verified against the real account, 2026-12-26, not just synthed: ran the extracted
+      detection logic directly against all 6 stacks. Found real, pre-existing drift on
+      `VtonStack` — its `/vton/prod/enabled` SSM parameter (the GPU-spend kill switch,
+      `vton-stack.ts`'s own header comment) was `true` in the account against CDK's own
+      `"false"`, which is the *intended* operation (`aws ssm put-parameter --overwrite` is
+      the documented way to flip it) — not an incident. Confirmed this would have filed a
+      daily issue against a non-problem forever, so the workflow excludes that one resource
+      by its fixed `PhysicalResourceId`, with the reasoning recorded in the workflow's own
+      comment. The other 5 stacks confirmed `IN_SYNC`, and the filtered VtonStack check
+      correctly produced zero reportable drift after the exclusion.
 
 **Exit criteria:** a canary deploy has automatically rolled back on an injected failure.
 NewNotams is off Upstash **for everything except rate limiting** (see the migration item

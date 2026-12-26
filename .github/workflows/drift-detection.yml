@@ -1,0 +1,272 @@
+name: Drift detection
+
+# CloudFormation drift detection on a schedule — the substitute for a GitOps
+# reconcile loop (roadmap.md Phase 2). Nothing in this repo watches the live
+# account between deploys; a console click, a manual `aws` call, or another
+# tool's write would otherwise go unnoticed until the next `cdk deploy`
+# reconciles it (sometimes destructively — see deploy.yml's own incident
+# history on DnsStack).
+#
+# Read-only end to end: reuses `gha-plan`, the exact role ci.yml's
+# synth-and-diff job already assumes for `cdk diff` on pull requests.
+# `ReadOnlyAccess` already covers `cloudformation:Detect*` and
+# `cloudformation:Describe*` (confirmed directly against the live policy,
+# not assumed from its name), so this needs no new IAM role, no new trust
+# policy, and cannot write to the account even if the workflow itself were
+# compromised.
+#
+# Scoped to the stacks home-platport's own deploy.yml actually manages:
+# BootstrapStack, NewNotamsGitHubOidcStack, NetworkStack, DnsStack,
+# PersonalSiteStack, VtonStack. NOT GovernanceStack — it targets the
+# management account, which deliberately has no GitHub OIDC role at all
+# (deploy.yml's own "Deploy GovernanceStack" step comment, ADR §2 A1).
+# NOT CaddyStack / PilotReceiptsStack / PilotQuizStack / PrivateGatewayStack
+# / NewNotamsStack — those are each a different repo's own stack, deployed
+# by that repo's own pipeline; this workflow only has gha-plan's identity
+# for *this* repo's OIDC trust policy (an exact StringEquals on this
+# repo's own sub claim, GitHubOidcStack's own doc comment on why a wildcard
+# is never used). Each satellite repo needs its own equivalent workflow
+# using its own plan-equivalent role, not a shared one here.
+
+on:
+  schedule:
+    # 08:00 UTC daily. Not on every push -- drift by definition happens
+    # between deploys, so a push-triggered check would mostly report "no
+    # drift" immediately after the thing that would have caused it.
+    - cron: "0 8 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+
+concurrency:
+  group: drift-detection
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  detect:
+    name: detect drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-plan-drift-detection-${{ github.run_id }}
+
+      - name: Confirm the assumed identity
+        run: aws sts get-caller-identity
+
+      # One `detect-stack-drift` call per stack, each polled to completion,
+      # then the per-resource detail pulled for any stack that drifted.
+      # DRIFTED output is appended to drift.md and also fails the job
+      # (`status=1`) -- a silent green run on real drift defeats the point.
+      - name: Detect drift on every stack this repo deploys
+        id: detect
+        run: |
+          set -uo pipefail
+          status=0
+          : > drift.md
+
+          check_stack() {
+            local stack="$1"
+            echo "Checking ${stack}..."
+
+            # A stack that does not exist yet (e.g. GovernanceStack never
+            # deployed here) must not fail the whole job -- skip it with a
+            # note rather than erroring on DescribeStacks.
+            if ! aws cloudformation describe-stacks --stack-name "${stack}" >/dev/null 2>&1; then
+              echo "  ${stack}: does not exist in this account, skipping."
+              return 0
+            fi
+
+            local detection_id
+            detection_id=$(aws cloudformation detect-stack-drift \
+              --stack-name "${stack}" \
+              --query 'StackDriftDetectionId' --output text)
+
+            local detection_status="DETECTION_IN_PROGRESS"
+            local stack_drift_status=""
+            # Drift detection is asynchronous and has no documented SLA;
+            # polling with a bounded number of attempts (not a fixed sleep)
+            # avoids both a flaky too-short wait and a hung job.
+            for _ in $(seq 1 30); do
+              local result
+              result=$(aws cloudformation describe-stack-drift-detection-status \
+                --stack-drift-detection-id "${detection_id}" \
+                --query '[DetectionStatus,StackDriftStatus]' --output text)
+              detection_status=$(echo "${result}" | cut -f1)
+              stack_drift_status=$(echo "${result}" | cut -f2)
+              if [ "${detection_status}" != "DETECTION_IN_PROGRESS" ]; then
+                break
+              fi
+              sleep 5
+            done
+
+            if [ "${detection_status}" = "DETECTION_FAILED" ]; then
+              echo "  ${stack}: detection FAILED (${stack_drift_status})."
+              {
+                echo "### ${stack} -- detection FAILED"
+                echo
+                echo "\`describe-stack-drift-detection-status\` reported DETECTION_FAILED. Run"
+                echo '```'
+                echo "aws cloudformation describe-stack-drift-detection-status --stack-drift-detection-id ${detection_id}"
+                echo '```'
+                echo "by hand to see why."
+                echo
+              } >> drift.md
+              status=1
+              return 0
+            fi
+
+            if [ "${detection_status}" = "DETECTION_IN_PROGRESS" ]; then
+              echo "  ${stack}: still in progress after the poll budget -- treating as a failure."
+              {
+                echo "### ${stack} -- detection timed out"
+                echo
+                echo "Still DETECTION_IN_PROGRESS after 30 polls (~2.5 minutes). Re-run this"
+                echo "workflow, or check \`aws cloudformation describe-stack-drift-detection-status"
+                echo "--stack-drift-detection-id ${detection_id}\` by hand."
+                echo
+              } >> drift.md
+              status=1
+              return 0
+            fi
+
+            echo "  ${stack}: ${stack_drift_status}"
+            if [ "${stack_drift_status}" != "IN_SYNC" ]; then
+              # VtonStack's own "/vton/prod/enabled" SSM parameter (the
+              # GPU-spend kill switch, vton-stack.ts's own header comment
+              # and ENABLED_PARAMETER) is DELIBERATELY mutated outside
+              # CloudFormation -- `aws ssm put-parameter --overwrite` is the
+              # documented, intended way to flip it, and CDK's own value
+              # ("false") only gets rewritten by a real deploy that touches
+              # this resource. Confirmed as real, expected drift the first
+              # time this workflow's logic was tested against the live
+              # account (2026-12-26): it is not an incident, and reporting
+              # it every single day would train whoever reads these issues
+              # to stop reading them. Excluded by the parameter's own fixed
+              # name (PhysicalResourceId), not by its CDK-generated logical
+              # ID, which would silently stop matching on a construct
+              # rename -- a stale exclusion that quietly fires again is the
+              # failure mode this comment exists to prevent. Any OTHER
+              # drifted resource in VtonStack still reports normally.
+              # No `jq` dependency: the AWS CLI's own JMESPath --query
+              # does the filter, and a second --query with `length(...)`
+              # reports the count without needing to parse the JSON output
+              # in bash at all.
+              local filter_query="StackResourceDrifts[?PhysicalResourceId!='/vton/prod/enabled']"
+              local remaining_count
+              remaining_count=$(aws cloudformation describe-stack-resource-drifts \
+                --stack-name "${stack}" \
+                --stack-resource-drift-status-filters MODIFIED DELETED \
+                --query "length(${filter_query})" --output text)
+
+              if [ "${remaining_count}" -gt 0 ]; then
+                status=1
+                {
+                  echo "### ${stack} -- ${stack_drift_status}"
+                  echo
+                  echo '```'
+                } >> drift.md
+                aws cloudformation describe-stack-resource-drifts \
+                  --stack-name "${stack}" \
+                  --stack-resource-drift-status-filters MODIFIED DELETED \
+                  --query "${filter_query}.{LogicalId:LogicalResourceId,Type:ResourceType,Status:StackResourceDriftStatus}" \
+                  --output table >> drift.md
+                {
+                  echo '```'
+                  echo
+                } >> drift.md
+              else
+                echo "  ${stack}: only the known VtonStack kill-switch parameter drifted, ignoring."
+              fi
+            fi
+          }
+
+          check_stack BootstrapStack
+          check_stack NewNotamsGitHubOidcStack
+          check_stack NetworkStack
+          check_stack DnsStack
+          check_stack PersonalSiteStack
+          check_stack VtonStack
+
+          echo "drifted=${status}" >> "${GITHUB_OUTPUT}"
+          exit 0
+
+      # Opens or updates one tracking issue rather than spamming a new issue
+      # every day the drift persists -- same "find and update in place"
+      # pattern ci.yml's diff-comment step already uses for PR comments.
+      - name: File or update a drift issue
+        if: steps.detect.outputs.drifted == '1'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- drift-detection -->';
+            const body = `${marker}\n## CloudFormation drift detected\n\nRun: ${
+              context.payload.repository ? context.payload.repository.html_url : ''
+            }/actions/runs/${context.runId}\n\n${fs.readFileSync('drift.md', 'utf8')}`;
+
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'drift',
+            });
+            const existing = issues.find((issue) => issue.body && issue.body.startsWith(marker));
+
+            if (existing) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: 'CloudFormation drift detected',
+                body,
+                labels: ['drift'],
+              });
+            }
+
+      # Closes the tracking issue automatically once the account is back
+      # in sync -- a stale open issue after drift is fixed is exactly the
+      # kind of signal that trains people to stop reading this.
+      - name: Close the drift issue if everything is back in sync
+        if: steps.detect.outputs.drifted == '0'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const marker = '<!-- drift-detection -->';
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'drift',
+            });
+            for (const issue of issues) {
+              if (issue.body && issue.body.startsWith(marker)) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: `Resolved as of run ${context.runId} -- every tracked stack reported IN_SYNC.`,
+                });
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                });
+              }
+            }
