@@ -1,0 +1,57 @@
+name: Dependabot auto-merge
+
+# Supply-chain hardening (roadmap.md Phase 2): automerge for patch updates.
+#
+# Scope is deliberately narrow: enables GitHub's built-in auto-merge
+# (merge once every check this PR itself reports has passed) ONLY for a
+# Dependabot PR whose `dependabot/fetch-metadata` update-type is exactly
+# `version-update:semver-patch`. A PR from `dependabot.yml`'s own
+# `minor-and-patch` group that contains even one minor bump reports
+# `version-update:semver-minor` for the whole group (fetch-metadata reports
+# the HIGHEST update type across every dependency the one PR bundles,
+# confirmed against that action's own docs before relying on it) and is
+# therefore never auto-merged here — only a group PR that happens to be
+# 100% patches, or a standalone patch PR, qualifies. Every major-version PR
+# (dependabot.yml deliberately never groups majors — "each needs its own
+# read of a changelog") and every PR touching the `aws-cdk` group (which
+# takes majors too, by design, for the CLI/library version-alignment
+# reason documented in dependabot.yml) is excluded unconditionally,
+# regardless of update-type, specifically because a CDK bump risks a
+# synth-breaking change cdk-nag or an Aspect would only catch, not
+# something this repo wants merging unattended.
+#
+# "Auto-merge", not "immediately merge": `gh pr merge --auto` tells GitHub
+# to complete the merge once ci.yml's own checks on this PR report success
+# -- it does not skip ci.yml, and a failing check leaves the PR open for a
+# human instead of merging broken code.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    name: auto-merge patch-only Dependabot PRs
+    runs-on: ubuntu-latest
+    if: github.actor == 'dependabot[bot]' && github.repository == 'JosephKan3/home-platform'
+    steps:
+      - name: Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@d7267f607e9d3fb96fc2fbe83e0af444713e90b7
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Enable auto-merge for a patch-only update
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' &&
+          !contains(steps.metadata.outputs.dependency-names, 'aws-cdk') &&
+          !contains(steps.metadata.outputs.dependency-names, 'aws-cdk-lib') &&
+          !contains(steps.metadata.outputs.dependency-names, 'constructs')
+        run: gh pr merge --auto --squash "${PR_URL}"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,48 @@
+name: SBOM
+
+# Supply-chain hardening (roadmap.md Phase 2): a Software Bill of Materials
+# for every commit on main, attached to the run as a downloadable artifact.
+#
+# `anchore/sbom-action` (syft underneath), not `npm sbom`: this repo is a
+# pnpm workspace, and `npm sbom` refuses to run against a pnpm-managed
+# `node_modules` tree -- confirmed directly, it fails outright with
+# ESBOMPROBLEMS, reporting the entire pnpm-aware dependency graph as
+# "missing"/"invalid" because it expects npm's own install layout. syft
+# reads `pnpm-lock.yaml` directly and needs no prior `npm install` at all,
+# so this workflow does not even need a Node setup step.
+#
+# CycloneDX, not SPDX: CycloneDX is the format cosign's own attestation
+# tooling and most vulnerability scanners (e.g. Grype, which pairs
+# naturally with syft) consume directly.
+#
+# Informational, not a release artifact: nothing here is published to a
+# container registry, so this is not an attestation signed with cosign
+# (roadmap.md's own "cosign if containers exist" -- VtonStack's image is
+# built directly by cdk's DockerImageAsset into the CDK bootstrap assets
+# ECR repo, not pushed through this workflow, so there is no release
+# artifact here to attach a signature to yet).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    name: generate SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom.cyclonedx.json
+          upload-artifact: true
+          upload-release-assets: false

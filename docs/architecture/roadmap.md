@@ -223,7 +223,35 @@ One clean billing cycle.
       Narrower now that Authentik is rejected: nothing currently on the roadmap needs Fargate.
       Revisit only if a future need (not identity) requires a long-running process.
 - [ ] Grafana Cloud free tier as the OTel backend. Dashboards + SLO alerts.
-- [ ] Supply chain: SBOM generation, Renovate automerge for patches, cosign if containers exist.
+- [x] **Supply chain: SBOM generation, automerge for patches.** cosign deferred — VtonStack's
+      container image is built directly into the CDK bootstrap assets ECR repo by
+      `DockerImageAsset`, never pushed through a workflow of this repo's own, so there is no
+      release artifact here to attach a signature to yet; revisit if that changes.
+
+      `.github/workflows/sbom.yml`: `anchore/sbom-action` (syft), CycloneDX JSON, on every
+      push to main plus `workflow_dispatch`. Not `npm sbom` — confirmed directly that it
+      refuses to run against this repo's pnpm-managed `node_modules` (`ESBOMPROBLEMS`,
+      reporting the entire pnpm-aware graph as missing/invalid because it expects npm's own
+      install layout). syft reads `pnpm-lock.yaml` directly and needs no prior install at all.
+
+      `.github/workflows/dependabot-automerge.yml`: this repo uses Dependabot, not Renovate
+      (ADR history), so this is Dependabot's automerge equivalent —
+      `dependabot/fetch-metadata` + GitHub's built-in auto-merge, scoped to exactly
+      `version-update:semver-patch` and excluding the `aws-cdk` dependency group
+      unconditionally (that group takes majors too, by design — see `dependabot.yml`'s own
+      comment — and a CDK bump risks a synth-breaking change this repo does not want merging
+      unattended). A PR from the `minor-and-patch` group containing even one minor bump
+      reports the group's highest update type, so only an all-patch group PR or a standalone
+      patch PR ever qualifies.
+
+      This exposed a real, separate gap while building it: `main` had **no branch protection
+      at all** (confirmed via the API: `404 Branch not protected`) — `gh pr merge --auto`
+      would have merged the instant it was called, without waiting for `ci.yml` to even
+      start, since GitHub's auto-merge only blocks on *required* status checks. Fixed by
+      adding branch protection on `main` requiring both of `ci.yml`'s real job names
+      (`lint / typecheck / test`, `synth + cdk diff (gha-plan)`) with `strict: true` (branch
+      must be up to date with main before merging) — applied directly via the API against the
+      real repo, not just written down as a TODO.
 - [x] **cdk-nag blocking in CI with documented, justified suppressions.** Already in place,
       not newly built: every `bin/app.ts` registers `Validations.of(app).addPlugins(new
       AwsSolutionsChecks(app, { verbose: true }))`, and cdk-nag's `IPolicyValidationPlugin`
