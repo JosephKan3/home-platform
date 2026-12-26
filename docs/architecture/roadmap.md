@@ -259,6 +259,15 @@ One clean billing cycle.
       comment. The other 5 stacks confirmed `IN_SYNC`, and the filtered VtonStack check
       correctly produced zero reportable drift after the exclusion.
 
+      A real `workflow_dispatch` run of the workflow itself (not just the extracted script)
+      then failed outright at `AssumeRoleWithWebIdentity` — `gha-plan`'s trust policy was
+      scoped to the exact `:pull_request` sub claim only, and a scheduled/dispatched run
+      carries `:ref:refs/heads/main` instead. Fixed in `BootstrapStack`
+      (`infrastructure/bootstrap/lib/github-oidc-stack.ts`): `githubPrincipal` now accepts a
+      list of sub values, still matched with `StringEquals` only (IAM matches on ANY value in
+      the list — still an exact-match set, never a `StringLike` pattern). Deployed for real;
+      a second `workflow_dispatch` run completed successfully end to end afterward.
+
 **Exit criteria:** a canary deploy has automatically rolled back on an injected failure.
 NewNotams is off Upstash **for everything except rate limiting** (see the migration item
 above for why that one piece stays). A restore has been performed and timed — done,
