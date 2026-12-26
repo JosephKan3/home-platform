@@ -71,7 +71,13 @@ describe("GitHubOidcStack", () => {
   });
 
   describe.each([
-    ["gha-plan", `repo:JosephKan3@54008059/home-platform@1366801384:pull_request`],
+    [
+      "gha-plan",
+      [
+        `repo:JosephKan3@54008059/home-platform@1366801384:pull_request`,
+        `repo:JosephKan3@54008059/home-platform@1366801384:ref:refs/heads/main`,
+      ],
+    ],
     ["gha-deploy-dev", `repo:JosephKan3@54008059/home-platform@1366801384:environment:dev`],
     ["gha-deploy-prod", `repo:JosephKan3@54008059/home-platform@1366801384:environment:prod`],
   ])("%s trust policy", (roleName, expectedSub) => {
@@ -87,7 +93,7 @@ describe("GitHubOidcStack", () => {
       expect(condition["StringLike"]).toBeUndefined();
     });
 
-    test("pins the audience and the exact sub claim", () => {
+    test("pins the audience and the exact sub claim(s) -- a list is still an exact-match set, never a pattern", () => {
       expect(condition["StringEquals"]).toEqual({
         [`${ISSUER}:aud`]: "sts.amazonaws.com",
         [`${ISSUER}:sub`]: expectedSub,

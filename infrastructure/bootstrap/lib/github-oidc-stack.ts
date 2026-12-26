@@ -152,8 +152,22 @@ export class GitHubOidcStack extends Stack {
 
     this.planRole = new iam.Role(this, "GhaPlanRole", {
       roleName: `${rolePrefix}-plan`,
-      description: `Pull request plan role for ${owner}/${repo}. Read-only plus CDK lookup.`,
-      assumedBy: this.githubPrincipal(provider, `${repoRef}:pull_request`),
+      description:
+        `Read-only plan role for ${owner}/${repo}: PR diff (ci.yml) and the scheduled ` +
+        "drift-detection workflow, both on main.",
+      assumedBy: this.githubPrincipal(provider, [
+        `${repoRef}:pull_request`,
+        // drift-detection.yml's `schedule` and `workflow_dispatch` triggers
+        // carry this sub claim, not `:pull_request` -- confirmed the hard
+        // way: the first live run of that workflow failed outright at
+        // AssumeRoleWithWebIdentity ("Not authorized") before this second
+        // literal value was added. Neither trigger runs against any branch
+        // but `main` (the workflow has no `on: pull_request`, and
+        // `workflow_dispatch` is only ever invoked by hand against main in
+        // practice), so this is still one more exact string, not a pattern
+        // that would match an arbitrary branch or a fork's PR.
+        `${repoRef}:ref:refs/heads/main`,
+      ]),
       managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("ReadOnlyAccess")],
     });
     // `cdk diff` on a PR must be able to look up context for either environment,
@@ -236,10 +250,19 @@ export class GitHubOidcStack extends Stack {
    * the owner controls — including ones that do not exist yet, and forks pushed
    * by anyone who gains write access to any of them — assume this role. The sub
    * claim must therefore be matched exactly, with no wildcard anywhere.
+   *
+   * `sub` may be a single exact value or a list of them — IAM's `StringEquals`
+   * matches if the claim equals ANY value in the list (confirmed against AWS's
+   * own condition-operator docs before relying on this), which is still an
+   * exact-match set, not a pattern: a second workflow trigger (e.g.
+   * `ci.yml`'s `pull_request` and `drift-detection.yml`'s `schedule`/
+   * `workflow_dispatch` both needing the plan role) is one more literal
+   * string in the list, never a wildcard that could match a sub nobody
+   * enumerated.
    */
   private githubPrincipal(
     provider: iam.IOpenIdConnectProvider,
-    sub: string,
+    sub: string | string[],
   ): iam.OpenIdConnectPrincipal {
     return new iam.OpenIdConnectPrincipal(provider, {
       StringEquals: {
