@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Same guard as deploy.yml: a run that sat queued must not deploy old code.
       - name: Refuse a checkout that is no longer main
@@ -47,7 +47,7 @@ jobs:
           fi
 
       - name: Check out the app
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ vars.VTON_REPOSITORY }}
           ssh-key: ${{ secrets.VTON_DEPLOY_KEY }}
